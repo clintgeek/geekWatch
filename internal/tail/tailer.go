@@ -1,6 +1,7 @@
 package tail
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/nxadm/tail"
 )
 
-func StartTailing(filePath string, sourceName string, eventHub *hub.Hub) {
+func StartTailing(ctx context.Context, filePath string, sourceName string, eventHub *hub.Hub) {
 	t, err := tail.TailFile(filePath, tail.Config{
 		Follow: true,
 		ReOpen: true, // Handle log rotation
@@ -18,6 +19,11 @@ func StartTailing(filePath string, sourceName string, eventHub *hub.Hub) {
 		fmt.Printf("Error tailing file %s: %v\n", filePath, err)
 		return
 	}
+
+	go func() {
+		<-ctx.Done()
+		t.Stop()
+	}()
 
 	for line := range t.Lines {
 		if line.Text == "" {
@@ -35,7 +41,11 @@ func StartTailing(filePath string, sourceName string, eventHub *hub.Hub) {
 
 
 func extractLevel(line string) string {
-	upperLine := strings.ToUpper(line)
+	searchSpace := line
+	if len(line) > 50 {
+		searchSpace = line[:50]
+	}
+	upperLine := strings.ToUpper(searchSpace)
 	if strings.Contains(upperLine, "CRITICAL") {
 		return "CRITICAL"
 	}

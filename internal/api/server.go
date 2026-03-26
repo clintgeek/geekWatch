@@ -16,15 +16,20 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
+type Client struct {
+	conn *websocket.Conn
+	send chan []byte
+}
+
 type Server struct {
-	clients    map[*websocket.Conn]bool
+	clients    map[*Client]bool
 	clientsMux sync.Mutex
 	hub        *hub.Hub
 }
 
 func NewServer(h *hub.Hub) *Server {
 	return &Server{
-		clients: make(map[*websocket.Conn]bool),
+		clients: make(map[*Client]bool),
 		hub:     h,
 	}
 }
@@ -35,16 +40,29 @@ func (s *Server) HandleWS(w http.ResponseWriter, r *http.Request) {
 		fmt.Printf("Upgrade error: %v\n", err)
 		return
 	}
-	defer conn.Close()
+
+	client := &Client{
+		conn: conn,
+		send: make(chan []byte, 256),
+	}
 
 	s.clientsMux.Lock()
-	s.clients[conn] = true
+	s.clients[client] = true
 	s.clientsMux.Unlock()
 
-	defer func() {
-		s.clientsMux.Lock()
-		delete(s.clients, conn)
-		s.clientsMux.Unlock()
+	// Start writer goroutine for this client
+	go func() {
+		defer func() {
+			s.clientsMux.Lock()
+			delete(s.clients, client)
+			s.clientsMux.Unlock()
+			client.conn.Close()
+		}()
+		for message := range client.send {
+			if err := client.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+				return
+			}
+		}
 	}()
 
 	// Keep connection alive/wait for close
@@ -53,6 +71,9 @@ func (s *Server) HandleWS(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	
+	// Tidy up when read fails
+	close(client.send)
 }
 
 func (s *Server) Start(port string) error {
@@ -68,11 +89,13 @@ func (s *Server) Broadcast(event hub.LogEvent) {
 	defer s.clientsMux.Unlock()
 
 	for client := range s.clients {
-		err := client.WriteMessage(websocket.TextMessage, data)
-		if err != nil {
-			fmt.Printf("Broadcast error: %v\n", err)
-			client.Close()
+		select {
+		case client.send <- data:
+		default:
+			// If the send buffer is full, drop the message and close connection
+			close(client.send)
 			delete(s.clients, client)
 		}
 	}
 }
+
