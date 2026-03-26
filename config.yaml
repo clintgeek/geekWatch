@@ -1,0 +1,6 @@
+logs:
+  - path: /tmp/basegeek.log
+    source: basegeek
+endpoints:
+  - url: http://localhost:4000/health
+    name: basegeek_gql
